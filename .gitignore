@@ -2,3 +2,4 @@ results/
 model/
 dataset/
 .venv/
+.DS_Store
