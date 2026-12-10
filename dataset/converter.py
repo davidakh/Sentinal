@@ -11,7 +11,7 @@ HERE = Path(__file__).parent
 RAW = HERE / "raw"
 OUT = HERE / "windows"
 TS_BOM = re.compile(rb"(?:\xef\xbb\xbf)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z ?")
-OUTCOME = {"success": 0, "failure": 1, "timed_out": 2}
+OUTCOME = {"success": 0, "failure": 1, "timed_out": 2, "cancelled": 2}
 
 
 try:
@@ -31,15 +31,12 @@ def run_info(path, index):
     full = f"{owner}/{repo}"
     return index.get(key(full, name_key(wf), num, att)) or index.get(key(full, "*", num, att))
 
-
-
 def job_logs(blob, name):
-
     bio = io.BytesIO(blob)
     if zipfile.is_zipfile(bio):
         with zipfile.ZipFile(bio) as z:
             names = [n for n in z.namelist() if n.endswith(".txt")]
-            top = [n for n in names if "/" not in n] or names  
+            top = [n for n in names if "/" not in n] or names
             for n in top:
                 yield n, z.read(n)
         return
@@ -58,20 +55,19 @@ def job_logs(blob, name):
 
 
 class Log:
-
     def __init__(self, blob):
         self.blob = blob
         nl = np.flatnonzero(np.frombuffer(blob, np.uint8) == 10)
         starts = np.concatenate(([0], nl + 1))
         ends = np.concatenate((nl, [len(blob)]))
         times = np.full(len(starts), np.nan)
-        skip = np.zeros(len(starts), np.int16)
+        skip = np.zeros(len(starts), np.int16)  # bytes of timestamp prefix to drop
         for j in range(len(starts)):
             m = TS_BOM.match(blob, starts[j], min(starts[j] + 40, ends[j]))
             if m:
                 times[j] = datetime.fromisoformat(m.group(1).decode()).timestamp() + float("0." + (m.group(2) or b"0").decode())
                 skip[j] = m.end() - starts[j]
-
+        # lines before the first timestamp are dropped; later ones inherit the last time
         keep = np.flatnonzero(~np.isnan(times))
         if len(keep) == 0:
             self.n = 0
@@ -87,6 +83,7 @@ class Log:
         return self.blob[self.starts[j] + self.skip[j]:self.ends[j]].rstrip(b"\r")
 
     def text_before(self, i, nbytes, max_lines=400):
+        """The last nbytes of output from lines [i - max_lines, i)."""
         parts, size, j = [], 0, i - 1
         while j >= max(0, i - max_lines) and size < nbytes:
             ln = self.line(j)
@@ -96,13 +93,21 @@ class Log:
         return b"\n".join(reversed(parts))[-nbytes:]
 
 
+TIMEOUT_SIGNS = (b"exceeded the maximum execution time", b"has timed out", b"timed out after",
+                 b"the operation was canceled", b"timeout of ", b"timed out waiting")
+
+
 def job_outcome(log, run_concl):
     text_tail = log.text_before(log.n, 1 << 14, max_lines=60)
+    low = text_tail.lower()
     errored = b"##[error]" in text_tail
-    if run_concl == "timed_out":
-        return 2 if (errored or b"timed out" in text_tail.lower() or b"cancel" in text_tail.lower()) else 0
+    timed_out = any(sig in low for sig in TIMEOUT_SIGNS)
+    if run_concl in ("timed_out", "cancelled"):
+        return 2 if timed_out else None
     if run_concl == "failure":
-        return 1 if errored else 0
+        if not errored:
+            return 0
+        return 2 if timed_out else 1
     if run_concl == "success":
         return 0
     return None
@@ -114,16 +119,15 @@ def windows_for(log, outcome, window, cuts, rng):
     if t1 - t0 < 10 or n < 20:
         return []
     picks = sorted(rng.sample(range(5, n), min(cuts, n - 5)))
-
     picks.append(n)
     res = []
     for i in picks:
         text = log.text_before(i, window)
         t = float(log.times[i - 1])
         first = float(log.times[max(0, i - 400)])
-
         res.append((text, outcome, float(t1) - t, t - float(t0), t - first))
     return res
+
 
 def split_of(repo):
     h = int(hashlib.md5(repo.encode()).hexdigest(), 16) % 100
@@ -139,6 +143,7 @@ def read_blob(path):
             _ZIP = zipfile.ZipFile(zpath)
         return _ZIP.read(member)
     return Path(path).read_bytes()
+
 
 def process(args):
     path, concl, repo, window, cuts, seed = args
@@ -159,6 +164,7 @@ def process(args):
         for w in windows_for(log, o, window, cuts, rng):
             res.append((split_of(repo),) + w)
     return res, None
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -240,6 +246,7 @@ def main():
     print(f"windows: success {counts[0]:,}  failure {counts[1]:,}  timed_out {counts[2]:,}")
     if stats["unmatched"] > stats["ok"]:
         print("Most files didn't match a run id. Send Claude the output of inspect_data.py.")
+
 
 if __name__ == "__main__":
     main()
