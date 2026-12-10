@@ -12,17 +12,24 @@ RAW = HERE / "raw"
 OUT = HERE / "windows"
 TS_BOM = re.compile(rb"(?:\xef\xbb\xbf)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z ?")
 OUTCOME = {"success": 0, "failure": 1, "timed_out": 2}
-BIG_INT = re.compile(r"\d{6,}")
 
 
-from index import load_index
+try:
+    from index import load_index, key, name_key
+except ImportError:
+    from index import load_index, key, name_key
+
+
+LOG_PATH = re.compile(r"logs/([^/]+)/([^/]+)/(.+)_[0-9a-f]{4}/(\d+)-(\d+)\.tar\.gz$")
 
 
 def run_info(path, index):
-    for num in BIG_INT.findall(path):
-        if num in index:
-            return index[num]
-    return None
+    m = LOG_PATH.search(path.replace("\\", "/"))
+    if not m:
+        return None
+    owner, repo, wf, num, att = m.groups()
+    full = f"{owner}/{repo}"
+    return index.get(key(full, name_key(wf), num, att)) or index.get(key(full, "*", num, att))
 
 
 # ---------- reading logs ----------
@@ -31,7 +38,7 @@ def job_logs(blob, name):
     if zipfile.is_zipfile(bio):
         with zipfile.ZipFile(bio) as z:
             names = [n for n in z.namelist() if n.endswith(".txt")]
-            top = [n for n in names if "/" not in n] or names
+            top = [n for n in names if "/" not in n] or names 
             for n in top:
                 yield n, z.read(n)
         return
@@ -62,7 +69,6 @@ class Log:
             if m:
                 times[j] = datetime.fromisoformat(m.group(1).decode()).timestamp() + float("0." + (m.group(2) or b"0").decode())
                 skip[j] = m.end() - starts[j]
-        # lines before the first timestamp are dropped; later ones inherit the last time
         keep = np.flatnonzero(~np.isnan(times))
         if len(keep) == 0:
             self.n = 0
@@ -78,7 +84,6 @@ class Log:
         return self.blob[self.starts[j] + self.skip[j]:self.ends[j]].rstrip(b"\r")
 
     def text_before(self, i, nbytes, max_lines=400):
-        """The last nbytes of output from lines [i - max_lines, i)."""
         parts, size, j = [], 0, i - 1
         while j >= max(0, i - max_lines) and size < nbytes:
             ln = self.line(j)
@@ -106,24 +111,19 @@ def windows_for(log, outcome, window, cuts, rng):
     if t1 - t0 < 10 or n < 20:
         return []
     picks = sorted(rng.sample(range(5, n), min(cuts, n - 5)))
-    # always include one cut at the very end, so crashes with their error lines are seen
     picks.append(n)
     res = []
     for i in picks:
         text = log.text_before(i, window)
         t = float(log.times[i - 1])
         first = float(log.times[max(0, i - 400)])
-        # span: seconds the window's lines cover, so the model knows the pace of output
         res.append((text, outcome, float(t1) - t, t - float(t0), t - first))
     return res
-
 
 def split_of(repo):
     h = int(hashlib.md5(repo.encode()).hexdigest(), 16) % 100
     return "test" if h < 5 else "val" if h < 10 else "train"
 
-
-# ---------- worker ----------
 def process(args):
     path, concl, repo, window, cuts, seed = args
     rng = random.Random(f"{seed}:{path}")
@@ -139,7 +139,6 @@ def process(args):
             res.append((split_of(repo),) + w)
     return res
 
-
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--window", type=int, default=1024)
@@ -149,7 +148,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
 
-    files = [f for f in (RAW / "sample").rglob("*") if f.is_file()]
+    files = [f for f in (RAW / "sample").rglob("*.tar.gz") if f.is_file()]
     print(f"{len(files):,} files; loading run metadata...")
     index = load_index()
     print(f"{len(index):,} run ids indexed")
@@ -163,7 +162,7 @@ def main():
         rows = buf[split]
         if not rows or (len(rows) < a.shard and not force):
             return
-        X = np.zeros((len(rows), a.window), np.uint8)  # left-padded with 0
+        X = np.zeros((len(rows), a.window), np.uint8)
         for i, (text, *_rest) in enumerate(rows):
             arr = np.frombuffer(text, np.uint8)
             X[i, a.window - len(arr):] = arr
@@ -188,6 +187,7 @@ def main():
     del index
     print(f"matched: {stats}")
 
+    # restart each worker every 100 files so memory freed by Python goes back to macOS
     try:
         ex_ctx = ProcessPoolExecutor(a.workers, max_tasks_per_child=100)
     except TypeError:  # Python < 3.11
@@ -206,7 +206,6 @@ def main():
     print(f"windows: success {counts[0]:,}  failure {counts[1]:,}  timed_out {counts[2]:,}")
     if stats["unmatched"] > stats["ok"]:
         print("Most files didn't match a run id. Send Claude the output of inspect_data.py.")
-
 
 if __name__ == "__main__":
     main()

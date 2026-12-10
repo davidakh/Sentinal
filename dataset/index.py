@@ -1,15 +1,15 @@
 """Streams Data to Not Overload RAM"""
 
-import gzip, json
+import gzip, json, re
 from pathlib import Path
 
 RAW = Path(__file__).parent / "raw"
-CACHE = RAW / "run_index.json"
+CACHE = RAW / "run_index_v2.json"
 ID_KEYS = ("id", "run_id", "workflow_run_id", "_id")
 
 
 def iter_runs(limit=None):
-    import ijson  # streaming JSON parser: pip install ijson
+    import ijson  
     with gzip.open(RAW / "runs.json.gz", "rb") as f:
         peek = f.read(1 << 16).lstrip()
         f.seek(0)
@@ -23,40 +23,30 @@ def iter_runs(limit=None):
             yield r
 
 
-def _repo(obj, fallback):
-    rep = obj.get("repository") or obj.get("repo") or obj.get("full_name")
-    if isinstance(rep, dict):
-        rep = rep.get("full_name") or rep.get("name")
-    if rep:
-        return str(rep)
-    return str(fallback).split("_.github")[0]
+def name_key(name):
+    return re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
 
 
-def _walk(obj, repo, index):
-    if isinstance(obj, dict):
-        if "conclusion" in obj:
-            entry = [obj.get("conclusion"), repo]
-            for key in ID_KEYS:
-                v = obj.get(key)
-                if isinstance(v, (int, str)) and v != "":
-                    index.setdefault(str(v), entry)
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                _walk(v, repo, index)
-    elif isinstance(obj, list):
-        for v in obj:
-            _walk(v, repo, index)
+def key(repo, workflow, run_number, attempt):
+    return f"{str(repo).lower()}|{workflow}|{run_number}|{attempt}"
 
 
 def load_index():
     if CACHE.exists():
         return json.loads(CACHE.read_text())
     index = {}
-    for k, top in enumerate(iter_runs()):
-        if isinstance(top, dict):
-            _walk(top, _repo(top, top.get("_id", "")), index)
-        if k % 2000 == 0:
-            print(f"\rindexing: {k:,} workflows, {len(index):,} ids", end="", flush=True)
+    for k, r in enumerate(iter_runs()):
+        if not isinstance(r, dict):
+            continue
+        meta = r.get("metadata") or {}
+        repo = r.get("repository_name") or ""
+        num, att = r.get("run_number"), r.get("run_attempt", 1)
+        entry = [meta.get("conclusion"), repo]
+        index[key(repo, name_key(meta.get("name", "")), num, att)] = entry
+        loose = key(repo, "*", num, att)
+        index[loose] = None if loose in index else entry
+        if k % 5000 == 0:
+            print(f"\rindexing: {k:,} runs", end="", flush=True)
     print()
     CACHE.write_text(json.dumps(index))
     return index
