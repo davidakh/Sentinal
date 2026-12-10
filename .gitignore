@@ -1,6 +1,6 @@
 results/
 model/
 dataset/raw/
-dataset/window/
+dataset/windows/
 .venv/
 .DS_Store

@@ -10,7 +10,20 @@ META = ["runs.json.gz", "repositories.json.gz"]
 LOGS = "github_run_logs.zip"
 RAW = Path(__file__).parent / "raw"
 
-def fetch(name, dest):
+def fetch(name, dest, tries=1000):
+    import time
+    for attempt in range(tries):
+        try:
+            return _fetch_once(name, dest)
+        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.Timeout) as e:
+            wait = min(300, 10 * 2 ** min(attempt, 5))
+            print(f"\n{name}: connection dropped ({type(e).__name__}); retrying in {wait}s...")
+            time.sleep(wait)
+    raise SystemExit(f"{name}: gave up after {tries} tries")
+
+def _fetch_once(name, dest):
+    """Download with resume: continues where it stopped."""
     url = f"{RECORD}/{name}?download=1"
     have = dest.stat().st_size if dest.exists() else 0
     headers = {"Range": f"bytes={have}-"} if have else {}
@@ -19,6 +32,8 @@ def fetch(name, dest):
             print(f"{name}: already complete"); return
         r.raise_for_status()
         mode = "ab" if r.status_code == 206 else "wb"
+        if have and mode == "wb":
+            print(f"{name}: server ignored resume, starting over")
         if mode == "wb":
             have = 0
         total = have + int(r.headers.get("Content-Length", 0))
@@ -47,7 +62,6 @@ def sample(n, seed, workers):
     todo = [n for n in names[:n] if not (out / n).exists()]
 
     def grab(chunk):
-        # one connection per thread; each reads its share of files with range requests
         with RemoteZip(url) as zz:
             for name in chunk:
                 target = out / name
@@ -60,7 +74,6 @@ def sample(n, seed, workers):
     with ThreadPoolExecutor(workers) as ex:
         list(ex.map(grab, [todo[i::workers] for i in range(workers)]))
     print(f"\nSaved to {out}")
-
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
