@@ -19,7 +19,7 @@ OUT = ROOT / "results" / "pretrain"
 def mask_batch(x, rate, rng):
     B, T = x.shape
     real = x != PAD
-    starts = (rng.random((B, T)) < rate / 3) & real 
+    starts = (rng.random((B, T)) < rate / 3) & real          # spans average 3 bytes
     picked = starts.copy()
     for s in (1, 2):
         picked[:, s:] |= starts[:, :-s]
@@ -44,7 +44,8 @@ def main():
     p.add_argument("--eval-every", type=int, default=1_000)
     p.add_argument("--eval-size", type=int, default=2048)
     p.add_argument("--tiny", action="store_true", help="tiny model for a quick smoke test")
-    p.add_argument("--data", default=str(ROOT / "dataset" / "windows" / "*.npz"))
+    # never pretrain on val/test text: those projects must stay unseen
+    p.add_argument("--data", default=",".join(str(ROOT / "dataset" / "windows" / g) for g in ("pretrain-*.npz", "train-*.npz")))
     a = p.parse_args()
     a.warmup = min(a.warmup, max(1, a.steps // 10))  # short test runs
 
@@ -60,6 +61,7 @@ def main():
     base = optim.join_schedules(
         [optim.linear_schedule(1e-7, a.lr, a.warmup), optim.cosine_decay(a.lr, a.steps - a.warmup, a.lr * 0.05)],
         [a.warmup])
+    # on resume the optimizer restarts its step count at 0, so shift the schedule
     opt = optim.AdamW(learning_rate=lambda s: base(s + start), weight_decay=0.05)
     if start:
         model.load_weights(str(OUT / "latest.safetensors"))
@@ -70,7 +72,7 @@ def main():
         val = first_n(val_pattern, a.eval_size)["x"]
     except Exception:
         import glob
-        val = np.load(sorted(glob.glob(a.data))[-1])["x"][-a.eval_size:]
+        val = np.load(sorted(glob.glob(a.data.split(",")[0]))[-1])["x"][-a.eval_size:]
     rng_eval = np.random.default_rng(123)
     v_inp, v_tgt, v_pick = mask_batch(val, a.mask_rate, rng_eval)
 
