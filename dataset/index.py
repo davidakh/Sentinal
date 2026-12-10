@@ -7,22 +7,23 @@ RAW = Path(__file__).parent / "raw"
 CACHE = RAW / "run_index.json"
 ID_KEYS = ("id", "run_id", "workflow_run_id")
 
+
 def iter_runs(limit=None):
     with gzip.open(RAW / "runs.json.gz", "rb") as f:
-        first_line = f.readline()
+        peek = f.read(1 << 16).lstrip()
         f.seek(0)
-        if first_line.lstrip().startswith(b"["):
-            import ijson
-            items = ijson.items(f, "item")
-        elif _is_one_record(first_line):
+        import ijson
+        if peek.startswith(b"["):
+            items = ijson.items(f, "item") 
+        elif b"\n" in peek and _is_one_record(peek.split(b"\n", 1)[0]):
             items = (json.loads(l) for l in f if l.strip())
         else:
-            import ijson
             items = (v for _, v in ijson.kvitems(f, ""))
         for k, r in enumerate(items):
             if limit is not None and k >= limit:
                 return
             yield r
+
 
 def _is_one_record(line):
     try:
@@ -31,11 +32,13 @@ def _is_one_record(line):
     except ValueError:
         return False
 
+
 def _repo(r):
     rep = r.get("repository")
     if isinstance(rep, dict):
         return rep.get("full_name") or rep.get("name") or ""
     return str(rep or r.get("repo") or "")
+
 
 def load_index():
     if CACHE.exists():
