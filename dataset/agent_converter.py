@@ -24,6 +24,7 @@ def commands_from(assistant_text):
             return [c.rstrip("\n") for c in cmds if c.strip()]
         except (ValueError, AttributeError):
             pass
+    # mini-swe-agent (SWE-ZERO): exactly one ```bash block
     return [m.strip() for m in BASH_BLOCK.findall(assistant_text)]
 
 
@@ -48,8 +49,8 @@ def transcript(messages):
                 seen_task = True
                 continue
             out = clean_output(content)
-            for c in last_cmds:
-                if c.splitlines()[0] not in out:
+            for c in (c for c in last_cmds if c.strip()):
+                if c.strip().splitlines()[0] not in out:
                     parts.append(f"$ {c}")
             if out:
                 parts.append(out)
@@ -75,7 +76,7 @@ def main():
     files = sorted((RAW / "nemotron").rglob("*.parquet")) + sorted((RAW / "swezero").rglob("*.parquet"))
     print(f"{len(files)} parquet files")
     OUT.mkdir(exist_ok=True)
-    buf, n_shard, rows_done, total = [], 0, 0, 0
+    buf, n_shard, rows_done, total, skipped = [], 0, 0, 0, 0
 
     def flush(force=False):
         nonlocal buf, n_shard
@@ -97,7 +98,12 @@ def main():
             continue
         for batch in pf.iter_batches(batch_size=256, columns=[col]):
             for msgs in batch.column(0).to_pylist():
-                for piece in chunks(transcript(msgs or []), a.window):
+                try:
+                    text = transcript(msgs or [])
+                except Exception as e: 
+                    skipped += 1
+                    continue
+                for piece in chunks(text, a.window):
                     buf.append(piece)
                     total += 1
                     flush()
@@ -110,7 +116,7 @@ def main():
         if a.max_rows and rows_done >= a.max_rows:
             break
     flush(force=True)
-    print(f"\nDone: {rows_done:,} trajectories -> {total:,} pretraining windows")
+    print(f"\nDone: {rows_done:,} trajectories -> {total:,} pretraining windows ({skipped:,} skipped as malformed)")
 
 if __name__ == "__main__":
     main()
