@@ -1,5 +1,4 @@
 results/
-model
 dataset/raw/
 dataset/windows/
 .venv/
