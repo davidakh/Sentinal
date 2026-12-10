@@ -24,7 +24,6 @@ def commands_from(assistant_text):
             return [c.rstrip("\n") for c in cmds if c.strip()]
         except (ValueError, AttributeError):
             pass
-    # mini-swe-agent (SWE-ZERO): exactly one ```bash block
     return [m.strip() for m in BASH_BLOCK.findall(assistant_text)]
 
 
@@ -96,8 +95,8 @@ def main():
         if col not in pf.schema_arrow.names:
             print(f"skip {f} (no conversations/messages column)")
             continue
-        for rg in range(pf.num_row_groups):  # one row group at a time keeps memory low
-            for msgs in pf.read_row_group(rg, columns=[col]).column(col).to_pylist():
+        for batch in pf.iter_batches(batch_size=256, columns=[col]):
+            for msgs in batch.column(0).to_pylist():
                 for piece in chunks(transcript(msgs or []), a.window):
                     buf.append(piece)
                     total += 1
@@ -112,7 +111,6 @@ def main():
             break
     flush(force=True)
     print(f"\nDone: {rows_done:,} trajectories -> {total:,} pretraining windows")
-
 
 if __name__ == "__main__":
     main()
