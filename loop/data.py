@@ -6,7 +6,8 @@ import numpy as np
 
 class ShardStream:
     def __init__(self, pattern, batch, seed=0, keys=("x",), shards_in_memory=2):
-        self.files = sorted(glob.glob(pattern))
+        # several patterns allowed, comma-separated
+        self.files = sorted({f for pat in pattern.split(",") for f in glob.glob(pat.strip())})
         if not self.files:
             raise FileNotFoundError(f"no shards match {pattern}")
         self.batch, self.keys, self.k = batch, keys, shards_in_memory
