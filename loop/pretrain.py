@@ -6,7 +6,7 @@ import numpy as np
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
-from mlx.utils import tree_flatten
+from mlx.utils import tree_flatten, tree_map
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -17,10 +17,9 @@ OUT = ROOT / "results" / "pretrain"
 
 
 def mask_batch(x, rate, rng):
-    """BERT-style: pick ~rate of real bytes in short spans; replace 80% with MASK, 10% random, 10% keep."""
     B, T = x.shape
     real = x != PAD
-    starts = (rng.random((B, T)) < rate / 3) & real          # spans average 3 bytes
+    starts = (rng.random((B, T)) < rate / 3) & real 
     picked = starts.copy()
     for s in (1, 2):
         picked[:, s:] |= starts[:, :-s]
@@ -36,7 +35,8 @@ def mask_batch(x, rate, rng):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--steps", type=int, default=60_000)
-    p.add_argument("--batch", type=int, default=64)
+    p.add_argument("--batch", type=int, default=16, help="windows per micro-batch (memory scales with this)")
+    p.add_argument("--accum", type=int, default=4, help="micro-batches per optimizer step (effective batch = batch x accum)")
     p.add_argument("--lr", type=float, default=6e-4)
     p.add_argument("--warmup", type=int, default=1_000)
     p.add_argument("--mask-rate", type=float, default=0.15)
@@ -60,13 +60,11 @@ def main():
     base = optim.join_schedules(
         [optim.linear_schedule(1e-7, a.lr, a.warmup), optim.cosine_decay(a.lr, a.steps - a.warmup, a.lr * 0.05)],
         [a.warmup])
-    # on resume the optimizer restarts its step count at 0, so shift the schedule
     opt = optim.AdamW(learning_rate=lambda s: base(s + start), weight_decay=0.05)
     if start:
         model.load_weights(str(OUT / "latest.safetensors"))
         print(f"resuming from step {start} (optimizer moments restart; fine after warmup)")
 
-    # held-out eval set: windows from the val split if it exists, else the last agent shard
     val_pattern = str(ROOT / "dataset" / "windows" / "val-*.npz")
     try:
         val = first_n(val_pattern, a.eval_size)["x"]
@@ -87,8 +85,9 @@ def main():
     def evaluate():
         model.eval()
         losses = []
-        for i in range(0, len(v_inp), 128):
-            losses.append(loss_fn(model, mx.array(v_inp[i:i+128]), mx.array(v_tgt[i:i+128]), mx.array(v_pick[i:i+128])).item())
+        for i in range(0, len(v_inp), a.batch):
+            sl = slice(i, i + a.batch)
+            losses.append(loss_fn(model, mx.array(v_inp[sl]), mx.array(v_tgt[sl]), mx.array(v_pick[sl])).item())
         model.train()
         return float(np.mean(losses))
 
@@ -98,13 +97,20 @@ def main():
     t0, seen = time.time(), 0
     log = open(OUT / "log.csv", "a")
     for step in range(start + 1, a.steps + 1):
-        x = next(stream)["x"]
-        inp, tgt, pick = mask_batch(x, a.mask_rate, rng)
-        loss, grads = step_fn(model, mx.array(inp), mx.array(tgt), mx.array(pick))
+        grads_sum, loss_sum = None, 0.0
+        for _ in range(a.accum):
+            x = next(stream)["x"]
+            inp, tgt, pick = mask_batch(x, a.mask_rate, rng)
+            loss, grads = step_fn(model, mx.array(inp), mx.array(tgt), mx.array(pick))
+            grads_sum = grads if grads_sum is None else tree_map(lambda g1, g2: g1 + g2, grads_sum, grads)
+            mx.eval(grads_sum, loss)
+            loss_sum += loss.item()
+        grads = tree_map(lambda g: g / a.accum, grads_sum)
+        loss = mx.array(loss_sum / a.accum)
         grads, _ = optim.clip_grad_norm(grads, 1.0)
         opt.update(model, grads)
-        mx.eval(model.parameters(), opt.state, loss)
-        seen += len(x)
+        mx.eval(model.parameters(), opt.state)
+        seen += len(x) * a.accum
         if step % 50 == 0 or step <= 3:
             dt = time.time() - t0
             print(f"step {step:,}  loss {loss.item():.3f}  ({math.log2(math.e) * loss.item():.2f} bits/byte)  {seen / dt:,.0f} windows/s")
