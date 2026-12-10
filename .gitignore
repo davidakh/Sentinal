@@ -1,5 +1,6 @@
 results/
 model/
-dataset/
+dataset/raw/
+dataset/window/
 .venv/
 .DS_Store
