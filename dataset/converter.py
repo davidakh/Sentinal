@@ -32,13 +32,14 @@ def run_info(path, index):
     return index.get(key(full, name_key(wf), num, att)) or index.get(key(full, "*", num, att))
 
 
-# ---------- reading logs ----------
+
 def job_logs(blob, name):
+
     bio = io.BytesIO(blob)
     if zipfile.is_zipfile(bio):
         with zipfile.ZipFile(bio) as z:
             names = [n for n in z.namelist() if n.endswith(".txt")]
-            top = [n for n in names if "/" not in n] or names
+            top = [n for n in names if "/" not in n] or names  
             for n in top:
                 yield n, z.read(n)
         return
@@ -57,19 +58,20 @@ def job_logs(blob, name):
 
 
 class Log:
+
     def __init__(self, blob):
         self.blob = blob
         nl = np.flatnonzero(np.frombuffer(blob, np.uint8) == 10)
         starts = np.concatenate(([0], nl + 1))
         ends = np.concatenate((nl, [len(blob)]))
         times = np.full(len(starts), np.nan)
-        skip = np.zeros(len(starts), np.int16)  # bytes of timestamp prefix to drop
+        skip = np.zeros(len(starts), np.int16)
         for j in range(len(starts)):
             m = TS_BOM.match(blob, starts[j], min(starts[j] + 40, ends[j]))
             if m:
                 times[j] = datetime.fromisoformat(m.group(1).decode()).timestamp() + float("0." + (m.group(2) or b"0").decode())
                 skip[j] = m.end() - starts[j]
-        # lines before the first timestamp are dropped; later ones inherit the last time
+
         keep = np.flatnonzero(~np.isnan(times))
         if len(keep) == 0:
             self.n = 0
@@ -85,7 +87,6 @@ class Log:
         return self.blob[self.starts[j] + self.skip[j]:self.ends[j]].rstrip(b"\r")
 
     def text_before(self, i, nbytes, max_lines=400):
-        """The last nbytes of output from lines [i - max_lines, i)."""
         parts, size, j = [], 0, i - 1
         while j >= max(0, i - max_lines) and size < nbytes:
             ln = self.line(j)
@@ -113,13 +114,14 @@ def windows_for(log, outcome, window, cuts, rng):
     if t1 - t0 < 10 or n < 20:
         return []
     picks = sorted(rng.sample(range(5, n), min(cuts, n - 5)))
+
     picks.append(n)
     res = []
     for i in picks:
         text = log.text_before(i, window)
         t = float(log.times[i - 1])
         first = float(log.times[max(0, i - 400)])
-        # span: seconds the window's lines cover, so the model knows the pace of output
+
         res.append((text, outcome, float(t1) - t, t - float(t0), t - first))
     return res
 
@@ -138,12 +140,16 @@ def read_blob(path):
         return _ZIP.read(member)
     return Path(path).read_bytes()
 
-
 def process(args):
     path, concl, repo, window, cuts, seed = args
     rng = random.Random(f"{seed}:{path}")
     res = []
-    for _, blob in job_logs(read_blob(path), path):
+    try:
+        blob = read_blob(path)
+        logs = list(job_logs(blob, path))
+    except Exception as e:  # a damaged entry shouldn't stop a multi-hour run
+        return None, f"{path.split('::')[-1]}: {type(e).__name__}: {e}"
+    for _, blob in logs:
         log = Log(blob)
         if log.n == 0:
             continue
@@ -152,7 +158,7 @@ def process(args):
             continue
         for w in windows_for(log, o, window, cuts, rng):
             res.append((split_of(repo),) + w)
-    return res
+    return res, None
 
 def main():
     p = argparse.ArgumentParser()
@@ -213,18 +219,27 @@ def main():
     except TypeError:  # Python < 3.11
         ex_ctx = ProcessPoolExecutor(a.workers)
     with ex_ctx as ex:
-        for k, rows in enumerate(ex.map(process, jobs, chunksize=4)):
+        errors = []
+        for k, (rows, err) in enumerate(ex.map(process, jobs, chunksize=4)):
+            if err:
+                errors.append(err)
+                if len(errors) <= 5:
+                    print(f"\n  skipped damaged entry: {err}")
+                continue
             for split, text, o, eta, el, span in rows:
                 buf[split].append((text, o, eta, el, span))
                 counts[o] += 1
                 flush(split)
             if k % 200 == 0:
-                print(f"\r{k:,}/{len(jobs):,} files", end="", flush=True)
+                print(f"\r{k:,}/{len(jobs):,} files  ({len(errors):,} damaged so far)", end="", flush=True)
     for s in buf:
         flush(s, force=True)
-    print(f"\nDone. {stats}")
+    print(f"\nDone. {stats}  damaged entries skipped: {len(errors):,}")
+    if errors:
+        (OUT / "damaged_entries.txt").write_text("\n".join(errors))
     print(f"windows: success {counts[0]:,}  failure {counts[1]:,}  timed_out {counts[2]:,}")
     if stats["unmatched"] > stats["ok"]:
         print("Most files didn't match a run id. Send Claude the output of inspect_data.py.")
+
 if __name__ == "__main__":
     main()
