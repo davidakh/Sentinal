@@ -38,7 +38,7 @@ def job_logs(blob, name):
     if zipfile.is_zipfile(bio):
         with zipfile.ZipFile(bio) as z:
             names = [n for n in z.namelist() if n.endswith(".txt")]
-            top = [n for n in names if "/" not in n] or names 
+            top = [n for n in names if "/" not in n] or names
             for n in top:
                 yield n, z.read(n)
         return
@@ -69,6 +69,7 @@ class Log:
             if m:
                 times[j] = datetime.fromisoformat(m.group(1).decode()).timestamp() + float("0." + (m.group(2) or b"0").decode())
                 skip[j] = m.end() - starts[j]
+        # lines before the first timestamp are dropped; later ones inherit the last time
         keep = np.flatnonzero(~np.isnan(times))
         if len(keep) == 0:
             self.n = 0
@@ -84,6 +85,7 @@ class Log:
         return self.blob[self.starts[j] + self.skip[j]:self.ends[j]].rstrip(b"\r")
 
     def text_before(self, i, nbytes, max_lines=400):
+        """The last nbytes of output from lines [i - max_lines, i)."""
         parts, size, j = [], 0, i - 1
         while j >= max(0, i - max_lines) and size < nbytes:
             ln = self.line(j)
@@ -117,6 +119,7 @@ def windows_for(log, outcome, window, cuts, rng):
         text = log.text_before(i, window)
         t = float(log.times[i - 1])
         first = float(log.times[max(0, i - 400)])
+        # span: seconds the window's lines cover, so the model knows the pace of output
         res.append((text, outcome, float(t1) - t, t - float(t0), t - first))
     return res
 
@@ -124,11 +127,23 @@ def split_of(repo):
     h = int(hashlib.md5(repo.encode()).hexdigest(), 16) % 100
     return "test" if h < 5 else "val" if h < 10 else "train"
 
+_ZIP = None
+def read_blob(path):
+    """A plain file, or 'archive.zip::member' read straight out of the big zip."""
+    global _ZIP
+    if "::" in path:
+        zpath, member = path.split("::", 1)
+        if _ZIP is None:
+            _ZIP = zipfile.ZipFile(zpath)
+        return _ZIP.read(member)
+    return Path(path).read_bytes()
+
+
 def process(args):
     path, concl, repo, window, cuts, seed = args
     rng = random.Random(f"{seed}:{path}")
     res = []
-    for _, blob in job_logs(Path(path).read_bytes(), path):
+    for _, blob in job_logs(read_blob(path), path):
         log = Log(blob)
         if log.n == 0:
             continue
@@ -146,9 +161,15 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--shard", type=int, default=50_000)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--from-zip", action="store_true", help="read logs from raw/github_run_logs.zip (full dataset, no unzipping)")
     a = p.parse_args()
 
-    files = [f for f in (RAW / "sample").rglob("*.tar.gz") if f.is_file()]
+    if a.from_zip:
+        zpath = RAW / "github_run_logs.zip"
+        with zipfile.ZipFile(zpath) as z:
+            files = [f"{zpath}::{n}" for n in z.namelist() if n.endswith(".tar.gz")]
+    else:
+        files = [str(f) for f in (RAW / "sample").rglob("*.tar.gz") if f.is_file()]
     print(f"{len(files):,} files; loading run metadata...")
     index = load_index()
     print(f"{len(index):,} run ids indexed")
@@ -162,7 +183,7 @@ def main():
         rows = buf[split]
         if not rows or (len(rows) < a.shard and not force):
             return
-        X = np.zeros((len(rows), a.window), np.uint8)
+        X = np.zeros((len(rows), a.window), np.uint8)  # left-padded with 0
         for i, (text, *_rest) in enumerate(rows):
             arr = np.frombuffer(text, np.uint8)
             X[i, a.window - len(arr):] = arr
@@ -176,18 +197,17 @@ def main():
 
     jobs, stats = [], {"ok": 0, "unmatched": 0, "skipped": 0}
     for f in files:
-        info = run_info(str(f), index)
+        info = run_info(f, index)
         if not info:
             stats["unmatched"] += 1
         elif info[0] not in OUTCOME:
             stats["skipped"] += 1
         else:
             stats["ok"] += 1
-            jobs.append((str(f), info[0], info[1] or f.parent.name, a.window, a.cuts, a.seed))
+            jobs.append((f, info[0], info[1], a.window, a.cuts, a.seed))
     del index
     print(f"matched: {stats}")
 
-    # restart each worker every 100 files so memory freed by Python goes back to macOS
     try:
         ex_ctx = ProcessPoolExecutor(a.workers, max_tasks_per_child=100)
     except TypeError:  # Python < 3.11
@@ -206,6 +226,5 @@ def main():
     print(f"windows: success {counts[0]:,}  failure {counts[1]:,}  timed_out {counts[2]:,}")
     if stats["unmatched"] > stats["ok"]:
         print("Most files didn't match a run id. Send Claude the output of inspect_data.py.")
-
 if __name__ == "__main__":
     main()

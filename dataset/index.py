@@ -9,7 +9,7 @@ ID_KEYS = ("id", "run_id", "workflow_run_id", "_id")
 
 
 def iter_runs(limit=None):
-    import ijson  
+    import ijson
     with gzip.open(RAW / "runs.json.gz", "rb") as f:
         peek = f.read(1 << 16).lstrip()
         f.seek(0)
