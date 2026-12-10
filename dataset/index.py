@@ -12,13 +12,13 @@ def iter_runs(limit=None):
         first_line = f.readline()
         f.seek(0)
         if first_line.lstrip().startswith(b"["):
-            import ijson  # streaming JSON parser: pip install ijson
+            import ijson
             items = ijson.items(f, "item")
         elif _is_one_record(first_line):
-            items = (json.loads(l) for l in f if l.strip())  # JSON lines
+            items = (json.loads(l) for l in f if l.strip())
         else:
             import ijson
-            items = (v for _, v in ijson.kvitems(f, ""))  # one big {id: run} object
+            items = (v for _, v in ijson.kvitems(f, ""))
         for k, r in enumerate(items):
             if limit is not None and k >= limit:
                 return
