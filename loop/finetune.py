@@ -7,31 +7,33 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_map
-
+ 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from model.sentinal import Sentinal, Config, count_params
-from loop.data import ShardStream, first_n
-
+import glob
+from loop.data import ShardStream, balanced_n
+ 
 KEYS = ("x", "outcome", "eta", "elapsed", "span")
 NAMES = ["success", "failure", "timed_out"]
-
-
+ 
+ 
 def class_weights(pattern, n=200_000):
-    y = first_n(pattern, n, keys=("outcome",))["outcome"]
+    y = np.concatenate([np.load(f)["outcome"] for f in sorted(glob.glob(pattern))])
     counts = np.bincount(y, minlength=3).astype(np.float64) + 1
     w = np.sqrt(counts.sum() / (3 * counts))
     w = w / (w * counts / counts.sum()).sum()
     print("class counts (sample):", dict(zip(NAMES, counts.astype(int).tolist())), "weights:", np.round(w, 2).tolist())
     return mx.array(w.astype(np.float32))
-
-
+ 
+ 
 def to_mx(b):
     return (mx.array(b["x"].astype(np.int32)), mx.array(b["outcome"].astype(np.int32)),
             mx.array(np.log1p(np.maximum(b["eta"], 0)).astype(np.float32)),
-            mx.array(b["elapsed"].astype(np.float32)), mx.array(b["span"].astype(np.float32)))
-
-
+            mx.array(np.maximum(np.nan_to_num(b["elapsed"]), 0).astype(np.float32)),
+            mx.array(np.maximum(np.nan_to_num(b["span"]), 0).astype(np.float32)))
+ 
+ 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--steps", type=int, default=20_000)
@@ -46,14 +48,14 @@ def main():
     p.add_argument("--tiny", action="store_true")
     a = p.parse_args()
     warm = min(500, max(1, a.steps // 10))
-
+ 
     out = ROOT / "results" / ("finetune-scratch" if a.from_scratch else "finetune")
     out.mkdir(parents=True, exist_ok=True)
     win = ROOT / "dataset" / "windows"
     cfg = Config(dims=64, heads=2, layers=2, mlp=128) if a.tiny else Config()
     model = Sentinal(cfg)
     print(f"Sentinal: {count_params(model) / 1e6:.2f}M parameters")
-
+ 
     state_file = out / "state.json"
     start = json.loads(state_file.read_text())["step"] if state_file.exists() else 0
     if start:
@@ -63,22 +65,23 @@ def main():
         pre = ROOT / "results" / "pretrain" / "latest.safetensors"
         model.load_weights(str(pre), strict=False)
         print(f"loaded pretrained encoder from {pre}")
-
+ 
     base = optim.join_schedules([optim.linear_schedule(1e-7, a.lr, warm),
                                  optim.cosine_decay(a.lr, max(1, a.steps - warm), a.lr * 0.05)], [warm])
     opt = optim.AdamW(learning_rate=lambda s: base(s + start), weight_decay=0.05)
-
+ 
     cw = class_weights(str(win / "train-*.npz"))
-    val = first_n(str(win / "val-*.npz"), a.eval_size, keys=KEYS)
-
+    val = balanced_n(str(win / "val-*.npz"), a.eval_size, keys=KEYS)
+    print("eval set per class:", dict(zip(NAMES, np.bincount(val['outcome'], minlength=3).tolist())))
+ 
     def loss_fn(m, x, y, eta, el, sp):
         logits, eta_hat = m(x, el, sp)
         ce = nn.losses.cross_entropy(logits, y, reduction="none") * cw[y]
         reg = nn.losses.huber_loss(eta_hat, eta, delta=1.0, reduction="none")
         return ce.mean() + a.eta_weight * reg.mean()
-
+ 
     step_fn = nn.value_and_grad(model, loss_fn)
-
+ 
     def evaluate():
         model.eval()
         preds, etas = [], []
@@ -92,36 +95,42 @@ def main():
         pred, eta_hat = np.concatenate(preds), np.concatenate(etas)
         y = val["outcome"]
         recall = {NAMES[c]: float((pred[y == c] == c).mean()) if (y == c).any() else None for c in range(3)}
-        true_s, pred_s = val["eta"], np.expm1(eta_hat)
+        true_s, pred_s = np.maximum(val["eta"], 0), np.maximum(np.expm1(eta_hat), 0)
         ratio = np.exp(np.abs(np.log1p(pred_s) - np.log1p(true_s)))
-        return {"acc": float((pred == y).mean()), "recall": recall, "eta_median_x": float(np.median(ratio))}
-
+        bal = float(np.mean([v for v in recall.values() if v is not None]))
+        return {"acc": bal, "recall": recall, "eta_median_x": float(np.median(ratio))}
+ 
     stream = iter(ShardStream(str(win / "train-*.npz"), a.batch, seed=start, keys=KEYS))
     model.train()
     t0 = time.time()
     log = open(out / "log.jsonl", "a")
     for step in range(start + 1, a.steps + 1):
-        gsum, lsum = None, 0.0
+        gsum, lsum, good = None, 0.0, 0
         for _ in range(a.accum):
             loss, g = step_fn(model, *to_mx(next(stream)))
+            mx.eval(g, loss)
+            if not np.isfinite(loss.item()):
+                print(f"  step {step}: skipped a batch with non-finite loss")
+                continue
             gsum = g if gsum is None else tree_map(lambda u, v: u + v, gsum, g)
-            mx.eval(gsum, loss)
-            lsum += loss.item()
-        grads, _ = optim.clip_grad_norm(tree_map(lambda u: u / a.accum, gsum), 1.0)
+            lsum += loss.item(); good += 1
+        if good == 0:
+            continue
+        grads, _ = optim.clip_grad_norm(tree_map(lambda u: u / good, gsum), 1.0)
         opt.update(model, grads)
         mx.eval(model.parameters(), opt.state)
         if step % 50 == 0 or step <= 3:
-            print(f"step {step:,}  loss {lsum / a.accum:.3f}  {50 * a.batch * a.accum / (time.time() - t0):,.0f} windows/s" if step % 50 == 0 else f"step {step}  loss {lsum / a.accum:.3f}")
+            print(f"step {step:,}  loss {lsum / max(good, 1):.3f}  {50 * a.batch * a.accum / (time.time() - t0):,.0f} windows/s" if step % 50 == 0 else f"step {step}  loss {lsum / max(good, 1):.3f}")
             t0 = time.time()
         if step % a.eval_every == 0 or step == a.steps:
             r = evaluate()
-            print(f"  eval: accuracy {r['acc']:.3f}  recall {r['recall']}  ETA off by {r['eta_median_x']:.2f}x (median)")
+            print(f"  eval: balanced accuracy {r['acc']:.3f}  recall {r['recall']}  ETA off by {r['eta_median_x']:.2f}x (median)")
             log.write(json.dumps({"step": step, **r}) + "\n"); log.flush()
         if step % a.save_every == 0 or step == a.steps:
             model.save_weights(str(out / "latest.safetensors"))
             state_file.write_text(json.dumps({"step": step}))
             print(f"  saved step {step}")
-
-
+ 
+ 
 if __name__ == "__main__":
     main()
