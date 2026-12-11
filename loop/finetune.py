@@ -21,7 +21,7 @@ def class_weights(pattern, n=200_000):
     y = first_n(pattern, n, keys=("outcome",))["outcome"]
     counts = np.bincount(y, minlength=3).astype(np.float64) + 1
     w = np.sqrt(counts.sum() / (3 * counts))
-    w = w / (w * counts / counts.sum()).sum()  # average weight per example stays 1
+    w = w / (w * counts / counts.sum()).sum()
     print("class counts (sample):", dict(zip(NAMES, counts.astype(int).tolist())), "weights:", np.round(w, 2).tolist())
     return mx.array(w.astype(np.float32))
 
