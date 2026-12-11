@@ -64,8 +64,9 @@ def main():
         print(f"resuming from step {start}")
     elif not a.from_scratch:
         pre = ROOT / "results" / "pretrain" / "latest.safetensors"
-        model.load_weights(str(pre), strict=False)
-        print(f"loaded pretrained encoder from {pre}")
+        enc = [(k, v) for k, v in mx.load(str(pre)).items() if k.split(".")[0] in ("tok", "pos", "blocks", "ln")]
+        model.load_weights(enc, strict=False)
+        print(f"loaded pretrained encoder from {pre} ({len(enc)} tensors)")
  
     base = optim.join_schedules([optim.linear_schedule(1e-7, a.lr, warm),
                                  optim.cosine_decay(a.lr, max(1, a.steps - warm), a.lr * 0.05)], [warm])
