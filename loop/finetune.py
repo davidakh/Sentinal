@@ -14,7 +14,7 @@ from model.sentinal import Sentinal, Config, count_params
 import glob
 from loop.data import ShardStream, balanced_n
  
-KEYS = ("x", "outcome", "eta", "elapsed", "span")
+KEYS = ("x", "outcome", "eta", "elapsed", "span", "gap")
 NAMES = ["success", "failure", "timed_out"]
  
  
@@ -31,7 +31,8 @@ def to_mx(b):
     return (mx.array(b["x"].astype(np.int32)), mx.array(b["outcome"].astype(np.int32)),
             mx.array(np.log1p(np.maximum(b["eta"], 0)).astype(np.float32)),
             mx.array(np.maximum(np.nan_to_num(b["elapsed"]), 0).astype(np.float32)),
-            mx.array(np.maximum(np.nan_to_num(b["span"]), 0).astype(np.float32)))
+            mx.array(np.maximum(np.nan_to_num(b["span"]), 0).astype(np.float32)),
+            mx.array(np.maximum(np.nan_to_num(b["gap"]), 0).astype(np.float32)))
  
  
 def main():
@@ -74,11 +75,12 @@ def main():
     val = balanced_n(str(win / "val-*.npz"), a.eval_size, keys=KEYS)
     print("eval set per class:", dict(zip(NAMES, np.bincount(val['outcome'], minlength=3).tolist())))
  
-    def loss_fn(m, x, y, eta, el, sp):
-        logits, eta_hat = m(x, el, sp)
+    def loss_fn(m, x, y, eta, el, sp, gp):
+        logits, eta_hat = m(x, el, sp, gp)
         ce = nn.losses.cross_entropy(logits, y, reduction="none") * cw[y]
-        reg = nn.losses.huber_loss(eta_hat, eta, delta=1.0, reduction="none")
-        return ce.mean() + a.eta_weight * reg.mean()
+        has_eta = (y != 2).astype(mx.float32)
+        reg = nn.losses.huber_loss(eta_hat, eta, delta=1.0, reduction="none") * has_eta
+        return ce.mean() + a.eta_weight * reg.sum() / mx.maximum(has_eta.sum(), 1.0)
  
     step_fn = nn.value_and_grad(model, loss_fn)
  
@@ -87,8 +89,8 @@ def main():
         preds, etas = [], []
         for i in range(0, len(val["x"]), a.batch):
             b = {k: v[i:i + a.batch] for k, v in val.items()}
-            x, _, _, el, sp = to_mx(b)
-            logits, eta_hat = model(x, el, sp)
+            x, _, _, el, sp, gp = to_mx(b)
+            logits, eta_hat = model(x, el, sp, gp)
             preds.append(np.array(mx.argmax(logits, -1)))
             etas.append(np.array(eta_hat))
         model.train()
@@ -96,7 +98,7 @@ def main():
         y = val["outcome"]
         recall = {NAMES[c]: float((pred[y == c] == c).mean()) if (y == c).any() else None for c in range(3)}
         true_s, pred_s = np.maximum(val["eta"], 0), np.maximum(np.expm1(eta_hat), 0)
-        ratio = np.exp(np.abs(np.log1p(pred_s) - np.log1p(true_s)))
+        ratio = np.exp(np.abs(np.log1p(pred_s) - np.log1p(true_s)))[y != 2]
         bal = float(np.mean([v for v in recall.values() if v is not None]))
         return {"acc": bal, "recall": recall, "eta_median_x": float(np.median(ratio))}
  
