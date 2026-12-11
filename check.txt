@@ -1,0 +1,74 @@
+
+===== train: 3,287,815 windows
+non-finite: {'eta': 0, 'elapsed': 0, 'span': 0, 'gap': 0}  negative: {'eta': 14, 'elapsed': 8327, 'span': 6283, 'gap': 35}
+  success: 3,037,356  gap median     0.0s  gap>=300s   0.0%  eta median      42s  empty windows 1
+  failure:   244,395  gap median     0.0s  gap>=300s   0.0%  eta median       0s  empty windows 0
+timed_out:     6,064  gap median   922.8s  gap>=300s 100.0%  eta median     786s  empty windows 0
+
+===== val: 193,505 windows
+non-finite: {'eta': 0, 'elapsed': 0, 'span': 0, 'gap': 0}  negative: {'eta': 0, 'elapsed': 362, 'span': 268, 'gap': 1}
+  success:   182,736  gap median     0.0s  gap>=300s   0.0%  eta median      40s  empty windows 0
+  failure:    10,393  gap median     0.0s  gap>=300s   0.0%  eta median       0s  empty windows 0
+timed_out:       376  gap median  2790.2s  gap>=300s 100.0%  eta median    2806s  empty windows 0
+
+===== test: 154,136 windows
+non-finite: {'eta': 0, 'elapsed': 0, 'span': 0, 'gap': 0}  negative: {'eta': 0, 'elapsed': 306, 'span': 228, 'gap': 1}
+  success:   142,371  gap median     0.0s  gap>=300s   0.0%  eta median      40s  empty windows 0
+  failure:    11,557  gap median     0.0s  gap>=300s   0.0%  eta median       0s  empty windows 0
+timed_out:       208  gap median   477.9s  gap>=300s 100.0%  eta median     964s  empty windows 0
+
+===== examples from val
+--- success  eta 0s  elapsed 11s  span 11s  gap 0s
+t-all http.https://github.com/.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Cleaning up orphan processes
+
+
+--- success  eta 0s  elapsed 33s  span 25s  gap 0s
+b2289bd474bed45a9fa37e59415
+8cfb99f6ccdaab25cc411b99fc4729d61cc74b2289bd474bed45a9fa37e59415
+Remove container network: github_network_727822c944bc49b69d52868bc7036f31
+##[command]/usr/bin/docker network rm github_network_727822c944bc49b69d52868bc7036f31
+github_network_727822c944bc49b69d52868bc7036f31
+
+--- failure  eta 1s  elapsed 1614s  span 87s  gap 0s
+config' to '/Users/runner/work/_temp/35c66a57-d7ea-4809-8c63-09da224f0818/.gitconfig'
+Temporarily overriding HOME='/Users/runner/work/_temp/35c66a57-d7ea-4809-8c63-09da224f0818' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+
+--- failure  eta 1s  elapsed 353s  span 99s  gap 0s
+s/runner/.bash_profile"
+Deleting config for root prefix 
+Clearing mamba executable environment variable
+Removing the following in your "/Users/runner/.bash_profile" file
+# >>> mamba initialize >>>
+...
+# <<< mamba initialize <<<
+Post job cleanup.
+[command]/usr/local/bin/git version
+git version 2.42.0
+
+--- timed_out  eta 12149s  elapsed 9457s  span 10s  gap 9448s
+ false
+  set-safe-directory: true
+env:
+  MIX_ENV: test
+  GITHUB_TOKEN: ***
+##[endgroup]
+Syncing repository: elixir-inspector/ua_inspector
+##[group]Getting Git version info
+Working directory is '/home/runner/work/ua_inspector/ua_inspector'
+[command]/usr/bin/git version
+git version 2.42.0
+##[endgroup]
+
+--- timed_out  eta 12785s  elapsed 8836s  span 242s  gap 8583s
+dition met
+pod/kwok-controller-6797d7c66d-88v9b condition met
+deployment.apps/kwok-controller scaled
+pod "fake-pod-84474b658b-5z8mf" deleted
+pod "fake-pod-84474b658b-6tk7d" deleted
+pod "fake-pod-84474b658b-8dt9w" deleted
+pod "fake-pod-84474b658b-djt55" deleted
+pod "fake-pod-84474b658b-sdlw8" deleted
+

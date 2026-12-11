@@ -6,23 +6,25 @@ from datetime import datetime
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
- 
+
 HERE = Path(__file__).parent
 RAW = HERE / "raw"
 OUT = HERE / "windows"
+MARKUP = re.compile(rb"##\[[a-z]+\]")
+QUIET = 120
 TS_BOM = re.compile(rb"(?:\xef\xbb\xbf)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z ?")
 OUTCOME = {"success": 0, "failure": 1, "timed_out": 2, "cancelled": 2}
- 
- 
+
+
 try:
     from index import load_index, key, name_key
 except ImportError:
     from index import load_index, key, name_key
- 
- 
+
+
 LOG_PATH = re.compile(r"logs/([^/]+)/([^/]+)/(.+)_[0-9a-f]{4}/(\d+)-(\d+)\.tar\.gz$")
- 
- 
+
+
 def run_info(path, index):
     m = LOG_PATH.search(path.replace("\\", "/"))
     if not m:
@@ -30,8 +32,8 @@ def run_info(path, index):
     owner, repo, wf, num, att = m.groups()
     full = f"{owner}/{repo}"
     return index.get(key(full, name_key(wf), num, att)) or index.get(key(full, "*", num, att))
- 
- 
+
+
 def job_logs(blob, name):
     bio = io.BytesIO(blob)
     if zipfile.is_zipfile(bio):
@@ -53,8 +55,8 @@ def job_logs(blob, name):
     except tarfile.TarError:
         pass
     yield name, blob
- 
- 
+
+
 class Log:
     def __init__(self, blob):
         self.blob = blob
@@ -78,10 +80,10 @@ class Log:
         times = times[np.maximum.accumulate(idx)]
         self.starts, self.ends, self.times, self.skip = starts, ends, times, skip
         self.n = len(starts)
- 
+
     def line(self, j):
         return self.blob[self.starts[j] + self.skip[j]:self.ends[j]].rstrip(b"\r")
- 
+
     def text_before(self, i, nbytes, max_lines=400):
         parts, size, j = [], 0, i - 1
         while j >= max(0, i - max_lines) and size < nbytes:
@@ -90,19 +92,19 @@ class Log:
             size += len(ln) + 1
             j -= 1
         return b"\n".join(reversed(parts))[-nbytes:]
- 
- 
+
+
 HARD_TIMEOUT = b"exceeded the maximum execution time"
 SOFT_TIMEOUT = (b"has timed out", b"timed out after", b"the operation was canceled",
                 b"timed out waiting")
 STALL_GAP = 300
- 
- 
+
+
 def quiet_before_end(log, lines=60):
     t = log.times[max(0, log.n - lines):]
     return float(np.max(np.diff(t))) if len(t) > 1 else 0.0
- 
- 
+
+
 def job_outcome(log, run_concl):
     text_tail = log.text_before(log.n, 1 << 14, max_lines=60)
     low = text_tail.lower()
@@ -123,29 +125,30 @@ def job_outcome(log, run_concl):
     if run_concl == "success":
         return 0
     return None
- 
- 
+
+
 def first_error(log):
     for j in range(log.n):
         if b"##[error]" in log.line(j):
             return j
     return None
- 
- 
+
+
 def biggest_gap_near_end(log, lines=60):
     lo = max(1, log.n - lines)
     d = np.diff(log.times[lo - 1:])
     k = int(np.argmax(d))
     return lo + k, float(d[k])
- 
- 
+
+
 def window_at(log, i, now, window):
     t0, t1 = float(log.times[0]), float(log.times[-1])
     last = float(log.times[i - 1])
     first = float(log.times[max(0, i - 400)])
-    return (log.text_before(i, window), t1 - now, now - t0, last - first, now - last)
- 
- 
+    text = MARKUP.sub(b"", log.text_before(i, window))
+    return (text, t1 - now, now - t0, last - first, now - last)
+
+
 def windows_for(log, outcome, window, cuts, rng):
     n = log.n
     t0, t1 = float(log.times[0]), float(log.times[-1])
@@ -161,28 +164,35 @@ def windows_for(log, outcome, window, cuts, rng):
             now = last + rng.uniform(STALL_GAP, silence)
             res.append((2,) + window_at(log, g, now, window))
         return res
-    lo = 5
+    def between(i):
+        return float(log.times[i - 1]) + rng.random() * float(log.times[i] - log.times[i - 1])
+
     if outcome == 1:
         e = first_error(log)
-        if e is None:
+        if e is None or e < 6:
             return []
-        lo = e + 1
-    span = range(lo, n)
+        for i in (e - 1, e):
+            res.append((1,) + window_at(log, i, between(i), window))
+        return res
+    span = range(5, n)
     picks = sorted(rng.sample(span, min(cuts, len(span)))) + [n]
     for i in picks:
-        if i < n:
-            now = float(log.times[i - 1]) + rng.random() * float(log.times[i] - log.times[i - 1])
-        else:
-            now = t1
-        res.append((outcome,) + window_at(log, i, now, window))
+        now = between(i) if i < n else t1
+        res.append((0,) + window_at(log, i, now, window))
+    d = np.diff(log.times)
+    quiet = np.flatnonzero(d >= QUIET)
+    for k in rng.sample(list(quiet), min(2, len(quiet))):
+        i = int(k) + 1
+        now = float(log.times[i - 1]) + rng.uniform(QUIET, float(d[k]))
+        res.append((0,) + window_at(log, i, now, window))
     return res
- 
- 
+
+
 def split_of(repo):
     h = int(hashlib.md5(repo.encode()).hexdigest(), 16) % 100
     return "test" if h < 5 else "val" if h < 10 else "train"
- 
- 
+
+
 _ZIP = None
 def read_blob(path):
     global _ZIP
@@ -192,8 +202,8 @@ def read_blob(path):
             _ZIP = zipfile.ZipFile(zpath)
         return _ZIP.read(member)
     return Path(path).read_bytes()
- 
- 
+
+
 def process(args):
     path, concl, repo, window, cuts, seed = args
     rng = random.Random(f"{seed}:{path}")
@@ -213,8 +223,8 @@ def process(args):
         for label, text, eta, el, sp, gap in windows_for(log, o, window, cuts, rng):
             res.append((split_of(repo), text, label, eta, el, sp, gap))
     return res, None
- 
- 
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--window", type=int, default=1024)
@@ -224,7 +234,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--from-zip", action="store_true", help="read logs from raw/github_run_logs.zip (full dataset, no unzipping)")
     a = p.parse_args()
- 
+
     if a.from_zip:
         zpath = RAW / "github_run_logs.zip"
         with zipfile.ZipFile(zpath) as z:
@@ -234,12 +244,12 @@ def main():
     print(f"{len(files):,} files; loading run metadata...")
     index = load_index()
     print(f"{len(index):,} run ids indexed")
- 
+
     OUT.mkdir(exist_ok=True)
     buf = {"train": [], "val": [], "test": []}
     n_shard = {k: 0 for k in buf}
     counts = np.zeros(3, int)
- 
+
     def flush(split, force=False):
         rows = buf[split]
         if not rows or (len(rows) < a.shard and not force):
@@ -256,7 +266,7 @@ def main():
                             gap=np.array([r[5] for r in rows], np.float32))
         n_shard[split] += 1
         buf[split] = []
- 
+
     jobs, stats = [], {"ok": 0, "unmatched": 0, "skipped": 0}
     for f in files:
         info = run_info(f, index)
@@ -269,7 +279,7 @@ def main():
             jobs.append((f, info[0], info[1], a.window, a.cuts, a.seed))
     del index
     print(f"matched: {stats}")
- 
+
     try:
         ex_ctx = ProcessPoolExecutor(a.workers, max_tasks_per_child=100)
     except TypeError:
@@ -296,7 +306,7 @@ def main():
     print(f"windows: success {counts[0]:,}  failure {counts[1]:,}  timed_out {counts[2]:,}")
     if stats["unmatched"] > stats["ok"]:
         print("Most files didn't match a run id. Send Claude the output of inspect_data.py.")
- 
- 
+
+
 if __name__ == "__main__":
     main()
