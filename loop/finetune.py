@@ -129,6 +129,12 @@ def main():
             r = evaluate()
             print(f"  eval: balanced accuracy {r['acc']:.3f}  recall {r['recall']}  ETA off by {r['eta_median_x']:.2f}x (median)")
             log.write(json.dumps({"step": step, **r}) + "\n"); log.flush()
+            best_file = out / "best.json"
+            best = json.loads(best_file.read_text())["acc"] if best_file.exists() else -1.0
+            if r["acc"] > best:
+                model.save_weights(str(out / "best.safetensors"))
+                best_file.write_text(json.dumps({"step": step, "acc": r["acc"]}))
+                print(f"  new best {r['acc']:.3f}, saved best.safetensors")
         if step % a.save_every == 0 or step == a.steps:
             model.save_weights(str(out / "latest.safetensors"))
             state_file.write_text(json.dumps({"step": step}))
