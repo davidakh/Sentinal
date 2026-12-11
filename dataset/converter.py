@@ -15,15 +15,16 @@ OUTCOME = {"success": 0, "failure": 1, "timed_out": 2, "cancelled": 2}
 
 
 try:
-    from index import load_index, key, name_key
+    from index import load_index, key, name_key  # if you renamed runs_index.py to index.py
 except ImportError:
-    from index import load_index, key, name_key
+    from runs_index import load_index, key, name_key
 
 
 LOG_PATH = re.compile(r"logs/([^/]+)/([^/]+)/(.+)_[0-9a-f]{4}/(\d+)-(\d+)\.tar\.gz$")
 
 
 def run_info(path, index):
+    """GHALogs files look like logs/<owner>/<repo>/<Workflow_Name>_<hash>/<run>-<attempt>.tar.gz"""
     m = LOG_PATH.search(path.replace("\\", "/"))
     if not m:
         return None
@@ -31,12 +32,15 @@ def run_info(path, index):
     full = f"{owner}/{repo}"
     return index.get(key(full, name_key(wf), num, att)) or index.get(key(full, "*", num, att))
 
+
+# ---------- reading logs ----------
 def job_logs(blob, name):
+    """Yield (inner_name, bytes) for each job log inside a run archive (or a plain file)."""
     bio = io.BytesIO(blob)
     if zipfile.is_zipfile(bio):
         with zipfile.ZipFile(bio) as z:
             names = [n for n in z.namelist() if n.endswith(".txt")]
-            top = [n for n in names if "/" not in n] or names
+            top = [n for n in names if "/" not in n] or names  # step folders duplicate the job logs
             for n in top:
                 yield n, z.read(n)
         return
@@ -55,6 +59,12 @@ def job_logs(blob, name):
 
 
 class Log:
+    """A job log kept as ONE bytes object plus two small number arrays.
+
+    The old version split the log into a Python list of (time, line) pairs,
+    which costs ~10x the log's size in RAM. Here each line is just an offset
+    into the original bytes and a timestamp in a numpy array.
+    """
     def __init__(self, blob):
         self.blob = blob
         nl = np.flatnonzero(np.frombuffer(blob, np.uint8) == 10)
@@ -92,22 +102,32 @@ class Log:
             j -= 1
         return b"\n".join(reversed(parts))[-nbytes:]
 
+HARD_TIMEOUT = b"exceeded the maximum execution time"
+SOFT_TIMEOUT = (b"has timed out", b"timed out after", b"the operation was canceled",
+                b"timed out waiting")
+STALL_GAP = 300 
 
-TIMEOUT_SIGNS = (b"exceeded the maximum execution time", b"has timed out", b"timed out after",
-                 b"the operation was canceled", b"timeout of ", b"timed out waiting")
-
+def quiet_before_end(log, lines=60):
+    t = log.times[max(0, log.n - lines):]
+    return float(np.max(np.diff(t))) if len(t) > 1 else 0.0
 
 def job_outcome(log, run_concl):
     text_tail = log.text_before(log.n, 1 << 14, max_lines=60)
     low = text_tail.lower()
     errored = b"##[error]" in text_tail
-    timed_out = any(sig in low for sig in TIMEOUT_SIGNS)
+    hard = HARD_TIMEOUT in low
+    soft = any(sig in low for sig in SOFT_TIMEOUT)
+    stalled = hard or (soft and quiet_before_end(log) >= STALL_GAP)
     if run_concl in ("timed_out", "cancelled"):
-        return 2 if timed_out else None
+        return 2 if stalled else None
     if run_concl == "failure":
         if not errored:
             return 0
-        return 2 if timed_out else 1
+        if stalled:
+            return 2
+        if soft:
+            return None
+        return 1
     if run_concl == "success":
         return 0
     return None
@@ -128,14 +148,12 @@ def windows_for(log, outcome, window, cuts, rng):
         res.append((text, outcome, float(t1) - t, t - float(t0), t - first))
     return res
 
-
 def split_of(repo):
     h = int(hashlib.md5(repo.encode()).hexdigest(), 16) % 100
     return "test" if h < 5 else "val" if h < 10 else "train"
 
 _ZIP = None
 def read_blob(path):
-    """A plain file, or 'archive.zip::member' read straight out of the big zip."""
     global _ZIP
     if "::" in path:
         zpath, member = path.split("::", 1)
@@ -152,7 +170,7 @@ def process(args):
     try:
         blob = read_blob(path)
         logs = list(job_logs(blob, path))
-    except Exception as e:  # a damaged entry shouldn't stop a multi-hour run
+    except Exception as e:
         return None, f"{path.split('::')[-1]}: {type(e).__name__}: {e}"
     for _, blob in logs:
         log = Log(blob)
