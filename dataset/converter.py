@@ -17,7 +17,7 @@ OUTCOME = {"success": 0, "failure": 1, "timed_out": 2, "cancelled": 2}
 try:
     from index import load_index, key, name_key  # if you renamed runs_index.py to index.py
 except ImportError:
-    from runs_index import load_index, key, name_key
+    from index import load_index, key, name_key
 
 
 LOG_PATH = re.compile(r"logs/([^/]+)/([^/]+)/(.+)_[0-9a-f]{4}/(\d+)-(\d+)\.tar\.gz$")

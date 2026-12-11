@@ -20,7 +20,8 @@ NAMES = ["success", "failure", "timed_out"]
 def class_weights(pattern, n=200_000):
     y = first_n(pattern, n, keys=("outcome",))["outcome"]
     counts = np.bincount(y, minlength=3).astype(np.float64) + 1
-    w = counts.sum() / (3 * counts)
+    w = np.sqrt(counts.sum() / (3 * counts))
+    w = w / (w * counts / counts.sum()).sum()  # average weight per example stays 1
     print("class counts (sample):", dict(zip(NAMES, counts.astype(int).tolist())), "weights:", np.round(w, 2).tolist())
     return mx.array(w.astype(np.float32))
 
@@ -92,7 +93,6 @@ def main():
         y = val["outcome"]
         recall = {NAMES[c]: float((pred[y == c] == c).mean()) if (y == c).any() else None for c in range(3)}
         true_s, pred_s = val["eta"], np.expm1(eta_hat)
-        # ETA error as a ratio: 2.0 means off by 2x either way
         ratio = np.exp(np.abs(np.log1p(pred_s) - np.log1p(true_s)))
         return {"acc": float((pred == y).mean()), "recall": recall, "eta_median_x": float(np.median(ratio))}
 
