@@ -3,3 +3,18 @@ resuming from step 40000
 class counts (sample): {'success': 3144216, 'failure': 56009, 'timed_out': 6065} weights: [0.87, 6.49, 19.72]
 eval set per class: {'success': 1365, 'failure': 1365, 'timed_out': 376}
 step 40,050  loss 0.422  72 windows/s
+step 40,100  loss 0.291  74 windows/s
+step 40,150  loss 0.302  74 windows/s
+step 40,200  loss 0.352  74 windows/s
+step 40,250  loss 0.649  74 windows/s
+step 40,300  loss 0.469  74 windows/s
+step 40,350  loss 0.334  74 windows/s
+step 40,400  loss 0.527  73 windows/s
+step 40,450  loss 0.370  73 windows/s
+step 40,500  loss 0.310  74 windows/s
+step 40,550  loss 0.245  74 windows/s
+step 40,600  loss 0.257  74 windows/s
+step 40,650  loss 0.277  74 windows/s
+step 40,700  loss 0.333  73 windows/s
+step 40,750  loss 0.299  73 windows/s
+step 40,800  loss 0.310  73 windows/s
