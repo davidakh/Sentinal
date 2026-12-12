@@ -1,0 +1,4 @@
+Sentinal: 5.26M parameters
+resuming from step 32000
+class counts (sample): {'success': 3144216, 'failure': 56009, 'timed_out': 6065} weights: [0.87, 6.49, 19.72]
+eval set per class: {'success': 1365, 'failure': 1365, 'timed_out': 376}
