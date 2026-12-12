@@ -18,3 +18,11 @@ step 40,650  loss 0.277  74 windows/s
 step 40,700  loss 0.333  73 windows/s
 step 40,750  loss 0.299  73 windows/s
 step 40,800  loss 0.310  73 windows/s
+step 40,850  loss 0.404  73 windows/s
+step 40,900  loss 0.991  73 windows/s
+step 40,950  loss 0.241  74 windows/s
+step 41,000  loss 0.328  74 windows/s
+  eval: balanced accuracy 0.646  recall {'success': 0.9956043956043956, 'failure': 0.47985347985347987, 'timed_out': 0.4627659574468085}  ETA off by 3.09x (median)
+step 41,050  loss 0.319  60 windows/s
+step 41,100  loss 0.321  74 windows/s
+step 41,150  loss 0.738  73 windows/s

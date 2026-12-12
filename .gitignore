@@ -2,6 +2,7 @@ results/
 dataset/raw/
 dataset/windows/
 .venv/
+export/__pycache__
 .DS_Store
 check.txt
 finetune.log
