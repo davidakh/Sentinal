@@ -52,20 +52,18 @@ async def coreai_check(path, x, el, sp, gp, p_ref, dtype):
         return v() if callable(v) else v
  
     try:
-        print("available compute units:", value("available_kinds"))
+        print("available compute units:", [str(k) for k in value("available_kinds")])
     except Exception as e:
         print("couldn't list compute units:", e)
-    opts = None
-    for make in (lambda: value("neural_engine"), lambda: rt.ComputeUnitKind("neural_engine"), lambda: rt.ComputeUnitKind.neural_engine):
+ 
+    def options(name):
         try:
-            kind = make()
-            opts = rt.SpecializationOptions.from_preferred_compute_unit_kind(kind)
-            print("preferring:", kind)
-            break
+            return rt.SpecializationOptions.from_preferred_compute_unit_kind(value(name))
         except Exception as e:
-            print("  tried", repr(e)[:120])
-    if opts is None:
-        print("couldn't set Neural Engine preference, loading with default options")
+            print(f"  couldn't prefer {name}: {e}")
+            return None
+ 
+    opts = options("neural_engine")
     t = time.time()
     model = await rt.AIModel.load(path, specialization_options=opts)
     print(f"loaded and specialized in {time.time() - t:.1f}s")
@@ -82,14 +80,22 @@ async def coreai_check(path, x, el, sp, gp, p_ref, dtype):
     print(f"Core AI vs PyTorch: max prob difference {np.abs(p - p_ref).max():.5f}, same top pick {100 * (p.argmax(1) == p_ref.argmax(1)).mean():.1f}%")
     inp = {"text": rt.NDArray(x[:1]), "elapsed": rt.NDArray(el[:1].astype(np_dtype)),
            "span": rt.NDArray(sp[:1].astype(np_dtype)), "gap": rt.NDArray(gp[:1].astype(np_dtype))}
-    for _ in range(20):
-        await fn(inp)
-    n = 200
-    t = time.time()
-    for _ in range(n):
-        await fn(inp)
-    ms = (time.time() - t) / n * 1000
-    print(f"speed: {ms:.2f} ms per check -> about {5000 / ms:,.0f} sessions checked every 5 seconds")
+    for name in ("neural_engine", "gpu", "cpu"):
+        o = options(name)
+        if o is None:
+            continue
+        m = await rt.AIModel.load(path, specialization_options=o)
+        f = m.load_function("main")
+        if asyncio.iscoroutine(f):
+            f = await f
+        for _ in range(10):
+            await f(inp)
+        n = 50
+        t = time.time()
+        for _ in range(n):
+            await f(inp)
+        ms = (time.time() - t) / n * 1000
+        print(f"speed preferring {name:>13}: {ms:8.2f} ms per check -> about {5000 / ms:,.0f} sessions every 5 seconds")
  
  
 def main():

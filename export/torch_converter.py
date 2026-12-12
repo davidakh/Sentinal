@@ -53,21 +53,22 @@ class Sentinal(nn.Module):
         self.feat = nn.Linear(3, dims)
         self.health = nn.Sequential(nn.Linear(dims, dims), nn.GELU(), nn.Linear(dims, classes))
         self.eta = nn.Sequential(nn.Linear(dims, dims), nn.GELU(), nn.Linear(dims, 1))
-        self.register_buffer("positions", torch.arange(window), persistent=False)
+        self.register_buffer("vocab_ids", torch.arange(VOCAB, dtype=torch.int32), persistent=False)
  
     def forward(self, x, elapsed, span, gap):
         keep = (x != PAD).to(self.tok.weight.dtype)
-        h = self.tok(x) + self.pos(self.positions)
+        onehot = (x[..., None] == self.vocab_ids).to(self.tok.weight.dtype)
+        h = torch.matmul(onehot, self.tok.weight) + self.pos.weight[None]
         mask = ((1.0 - keep) * -1e4)[:, None, None, :]
         for b in self.blocks:
             h = b(h, mask)
         h = self.ln(h)
         w = keep[..., None]
         pooled = (h * w).sum(1) / torch.clamp(w.sum(1), min=1.0) + h[:, -1]
-        feats = torch.stack([torch.log1p(torch.clamp(v, min=0.0)) for v in (elapsed, span, gap)], dim=-1)
+        feats = torch.stack([torch.log(torch.clamp(v, min=0.0) + 1.0) for v in (elapsed, span, gap)], dim=-1)
         z = pooled + self.feat(feats)
         probs = torch.softmax(self.health(z), dim=-1)
-        eta_seconds = torch.clamp(torch.expm1(self.eta(z).squeeze(-1)), min=0.0)
+        eta_seconds = torch.clamp(torch.exp(self.eta(z).squeeze(-1)) - 1.0, min=0.0)
         return probs, eta_seconds
  
  
@@ -84,4 +85,3 @@ def from_mlx(path, **cfg):
     if missing or extra:
         raise ValueError(f"weights don't match: missing {missing}, extra {extra}")
     return model.eval()
- 
