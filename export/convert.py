@@ -8,7 +8,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
-from torch_converter import from_mlx
+from sentinal_torch import from_mlx
  
  
 def sample_windows(n):
@@ -17,7 +17,7 @@ def sample_windows(n):
         rng = np.random.default_rng(0)
         x = rng.integers(1, 256, (n, 1024)).astype(np.int32)
         return x, *(rng.uniform(0, 600, n).astype(np.float32) for _ in range(3))
-    d = np.load(files[0]) 
+    d = np.load(files[0])
     rng = np.random.default_rng(0)
     idx = np.concatenate([rng.choice(np.flatnonzero(d["outcome"] == c), min(n // 3, int((d["outcome"] == c).sum())), replace=False) for c in range(3)])
     clean = lambda v: np.maximum(np.nan_to_num(v[idx]), 0).astype(np.float32)
@@ -47,10 +47,25 @@ def mlx_check(weights, x, el, sp, gp, p_ref):
  
 async def coreai_check(path, x, el, sp, gp, p_ref, dtype):
     import coreai.runtime as rt
-    kinds = [k for k in dir(rt.ComputeUnitKind) if not k.startswith("_")]
-    ne = next((k for k in kinds if "neural" in k.lower()), None)
-    print("compute unit kinds:", kinds, "-> preferring", ne)
-    opts = rt.SpecializationOptions.from_preferred_compute_unit_kind(getattr(rt.ComputeUnitKind, ne)) if ne else None
+    def value(name):
+        v = getattr(rt.ComputeUnitKind, name)
+        return v() if callable(v) else v
+ 
+    try:
+        print("available compute units:", value("available_kinds"))
+    except Exception as e:
+        print("couldn't list compute units:", e)
+    opts = None
+    for make in (lambda: value("neural_engine"), lambda: rt.ComputeUnitKind("neural_engine"), lambda: rt.ComputeUnitKind.neural_engine):
+        try:
+            kind = make()
+            opts = rt.SpecializationOptions.from_preferred_compute_unit_kind(kind)
+            print("preferring:", kind)
+            break
+        except Exception as e:
+            print("  tried", repr(e)[:120])
+    if opts is None:
+        print("couldn't set Neural Engine preference, loading with default options")
     t = time.time()
     model = await rt.AIModel.load(path, specialization_options=opts)
     print(f"loaded and specialized in {time.time() - t:.1f}s")

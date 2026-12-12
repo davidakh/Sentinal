@@ -26,3 +26,8 @@ step 41,000  loss 0.328  74 windows/s
 step 41,050  loss 0.319  60 windows/s
 step 41,100  loss 0.321  74 windows/s
 step 41,150  loss 0.738  73 windows/s
+step 41,200  loss 0.211  74 windows/s
+step 41,250  loss 0.256  73 windows/s
+step 41,300  loss 0.283  74 windows/s
+step 41,350  loss 0.311  72 windows/s
+step 41,400  loss 0.355  74 windows/s
