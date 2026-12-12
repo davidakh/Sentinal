@@ -8,7 +8,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
-from sentinal_torch import from_mlx
+from torch_converter import from_mlx
  
  
 def sample_windows(n):
