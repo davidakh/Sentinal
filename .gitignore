@@ -4,4 +4,4 @@ dataset/windows/
 .venv/
 .DS_Store
 check.txt
-finetune.log
+finetune
