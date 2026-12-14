@@ -97,4 +97,4 @@ The weights are released under **CC BY-SA 4.0**, because the fine-tuning data (G
 
 ## Author
 
-David Akhmedbayev ([davidakh.com](https://davidakh.com), GitHub [@davidakh](https://github.com/davidakh))
+David Akhmedbayev ([davidakh.com](https://akhmedbayev.com), GitHub [@davidakh](https://github.com/davidakh))
